@@ -65,18 +65,19 @@ def parse(body: bytes) -> dict:
 
 
 def pick_trace(observations: list[dict], turn: int | None) -> str | None:
-    """Traces of a session in chat order; `turn` indexes them, None means the latest."""
+    """Traces of a session in chat order; `turn` indexes them, None means the latest.
+
+    A turn past the last trace is not ingested yet, so it has no trace.
+    """
     first_seen: dict[str, str] = {}
     for o in observations:
         t, start = o.get("traceId"), o.get("startTime") or ""
         if t and (t not in first_seen or start < first_seen[t]):
             first_seen[t] = start
     ordered = [t for t, _ in sorted(first_seen.items(), key=lambda kv: kv[1])]
-    if not ordered:
-        return None
-    if turn is None or turn >= len(ordered):
-        return ordered[-1]
-    return ordered[turn]
+    if turn is None:
+        return ordered[-1] if ordered else None
+    return ordered[turn] if turn < len(ordered) else None
 
 
 def score_body(fb: dict, trace_id: str | None) -> dict:

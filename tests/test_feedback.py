@@ -3,6 +3,7 @@
 import importlib.util
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -64,12 +65,54 @@ class TestPickTrace:
     def test_turn_indexes_in_chat_order(self):
         assert [feedback.pick_trace(self.OBS, i) for i in range(3)] == ["t1", "t2", "t3"]
 
-    def test_latest_when_turn_missing_or_out_of_range(self):
+    def test_latest_when_turn_missing(self):
         assert feedback.pick_trace(self.OBS, None) == "t3"
-        assert feedback.pick_trace(self.OBS, 9) == "t3"
+
+    def test_turn_not_ingested_yet_has_no_trace(self):
+        assert feedback.pick_trace(self.OBS, 3) is None
 
     def test_no_traces(self):
         assert feedback.pick_trace([], 0) is None
+        assert feedback.pick_trace([], None) is None
+
+
+class TestRecord:
+    INGESTED = [
+        {"traceId": "t0", "startTime": "2026-10-14T10:00:00Z"},
+        {"traceId": "t1", "startTime": "2026-10-14T10:01:00Z"},
+    ]
+
+    def _record(self, fb, ingested_per_lookup):
+        lookups = iter(ingested_per_lookup)
+        posted = []
+
+        def fake_lf(method, path, body=None, **params):
+            if method == "GET":
+                return {"data": next(lookups)}
+            posted.append(body)
+            return {}
+
+        with patch.object(feedback, "_lf", fake_lf), patch.object(feedback.time, "sleep"):
+            trace_id = feedback.record(fb)
+        return trace_id, posted
+
+    def test_vote_waits_for_its_own_trace(self):
+        late = self.INGESTED + [{"traceId": "t2", "startTime": "2026-10-14T10:02:00Z"}]
+        fb = feedback.parse(_body(value="down", turn=2))
+
+        trace_id, posted = self._record(fb, [self.INGESTED, late])
+
+        assert trace_id == "t2"
+        assert posted[0]["id"] == "t2-user_feedback"
+
+    def test_vote_never_overwrites_an_earlier_turn(self):
+        fb = feedback.parse(_body(value="down", turn=2))
+
+        trace_id, posted = self._record(fb, [self.INGESTED] * 3)
+
+        assert trace_id is None
+        assert posted[0]["id"] == "ctx-1-turn-2-user_feedback"
+        assert posted[0]["sessionId"] == "ctx-1"
 
 
 class TestScoreBody:
