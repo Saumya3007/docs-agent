@@ -54,3 +54,38 @@ def test_report_groups_by_owner():
         ]
     )
     assert "## kubeflow/docs-agent" in md and "## kserve/kserve" in md and 'User said: "missing"' in md
+
+
+class TestThumbsDown:
+    SINCE = triage.dt.datetime(2026, 12, 11, tzinfo=triage.dt.timezone.utc)
+    CHAT = [
+        {"traceId": "t2", "startTime": "2026-12-12T10:02:00Z"},
+        {"traceId": "t0", "startTime": "2026-12-12T10:00:00Z"},
+        {"traceId": "t1", "startTime": "2026-12-12T10:01:00Z"},
+        {"traceId": "t0", "startTime": "2026-12-12T10:00:03Z"},
+    ]
+
+    def _votes(self, monkeypatch, score_id, chat=CHAT):
+        vote = {
+            "id": score_id,
+            "timestamp": "2026-12-12T10:00:05Z",
+            "comment": "wrong command",
+            "subject": {"kind": "session", "id": "ctx-1"},
+        }
+
+        def fake_get(path, **params):
+            return {"data": [vote], "meta": {}} if path == "/v3/scores" else {"data": chat}
+
+        monkeypatch.setattr(triage, "lf_get", fake_get)
+        return [v["trace_id"] for v in triage.thumbs_down(self.SINCE)]
+
+    def test_session_vote_is_triaged_on_its_own_turn(self, monkeypatch):
+        assert self._votes(monkeypatch, "ctx-1-turn-0-user_feedback") == ["t0"]
+        assert self._votes(monkeypatch, "ctx-1-turn-1-user_feedback") == ["t1"]
+
+    def test_session_vote_without_turn_uses_latest_trace(self, monkeypatch):
+        assert self._votes(monkeypatch, "ctx-1-turn-latest-user_feedback") == ["t2"]
+
+    def test_session_vote_is_skipped_until_its_trace_exists(self, monkeypatch):
+        assert self._votes(monkeypatch, "ctx-1-turn-5-user_feedback") == []
+        assert self._votes(monkeypatch, "ctx-1-turn-0-user_feedback", chat=[]) == []

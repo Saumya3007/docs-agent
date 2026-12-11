@@ -58,6 +58,8 @@ MCP_URL = os.getenv("MCP_URL", "http://mcp-kubeflow-docs.docs-agent.svc.cluster.
 JUDGE_URL = os.getenv("JUDGE_URL", "http://llm-judge.ml-infra.svc.cluster.local/v1/chat/completions")
 JUDGE_MODEL = os.getenv("JUDGE_MODEL", "flo-judge")
 
+SESSION_VOTE_TURN = re.compile(r"-turn-(\d+)-user_feedback$")
+
 PIPELINE_LAYERS = {"generation", "retrieval", "tool_routing", "agent_skipped_retrieval"}
 
 # component -> (keywords, suggested repo). The repo is a suggestion for a human to confirm.
@@ -145,14 +147,41 @@ def thumbs_down(since: dt.datetime) -> list[dict]:
                 continue
             subject = s.get("subject") or {}
             trace = subject.get("id") if subject.get("kind") == "trace" else None
-            if subject.get("kind") == "session":  # vote arrived before the trace; use the session's latest
-                trace = trace_for_session(subject.get("id", ""), wait_s=0)
+            if subject.get("kind") == "session":
+                trace = trace_for_vote(subject.get("id", ""), session_vote_turn(s.get("id", "")))
             if trace:
                 out.append({"trace_id": trace, "comment": s.get("comment") or "", "at": at})
         cursor = (page.get("meta") or {}).get("cursor")
         if not cursor:
             break
     return out
+
+
+def session_vote_turn(score_id: str) -> int | None:
+    """Turn of a vote stored on the session; the feedback service encodes it in the score id."""
+    match = SESSION_VOTE_TURN.search(score_id)
+    return int(match.group(1)) if match else None
+
+
+def session_traces(session_id: str) -> list[str]:
+    """Trace ids of a session in chat order (first AGENT observation of each trace)."""
+    data = lf_get("/v2/observations", type="AGENT", sessionId=session_id, fields="core,basic", limit=100).get(
+        "data", []
+    )
+    first_seen: dict[str, str] = {}
+    for o in data:
+        trace, start = o.get("traceId"), o.get("startTime") or ""
+        if trace and (trace not in first_seen or start < first_seen[trace]):
+            first_seen[trace] = start
+    return sorted(first_seen, key=first_seen.__getitem__)
+
+
+def trace_for_vote(session_id: str, turn: int | None) -> str | None:
+    """The answer a session-level vote was cast on; None until its trace is ingested."""
+    traces = session_traces(session_id)
+    if turn is None:
+        return traces[-1] if traces else None
+    return traces[turn] if turn < len(traces) else None
 
 
 def trace_observations(trace_id: str) -> list[dict]:
